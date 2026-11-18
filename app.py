@@ -232,6 +232,10 @@ SITE_DOMAIN_MAPPING = {
     'number.bizsmart.kr': 'number',
     'number': 'number',
     'uplus1': 'number',
+    'lgsme.bizsmart.kr': 'LG-main',
+    'lgsme': 'LG-main',
+    'LG-main': 'LG-main',
+    'lg-main': 'LG-main',
     '114check': '기업통신114 (114check.com)',
     'xn--114-vg9lq14f91dhn0a.com': '기업통신114 (114check.com)',
 }
@@ -245,7 +249,11 @@ def extract_site_id(provided_site, url):
         return clean_site
     if url:
         try:
-            parsed = urllib.parse.urlparse(url)
+            # Handle URLs with or without scheme
+            raw_url = str(url).strip()
+            if not raw_url.startswith(('http://', 'https://')) and '//' not in raw_url:
+                raw_url = 'https://' + raw_url
+            parsed = urllib.parse.urlparse(raw_url)
             netloc = parsed.netloc or parsed.path.split('/')[0]
             if netloc:
                 clean_host = netloc.split(':')[0].replace('www.', '')

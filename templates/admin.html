@@ -723,6 +723,16 @@
             </div>
         </div>
 
+        <div style="margin-bottom: 1.2rem;">
+            <p style="font-size: 0.88rem; font-weight: 600; color: #f43f5e; margin-bottom: 0.4rem;">
+                <i class="fa-solid fa-layer-group"></i> LG-main 전용 코드 (https://lgsme.bizsmart.kr 및 모든 하위 랜딩페이지):
+            </p>
+            <div class="code-block" style="margin-top:0.3rem;">
+                <button class="copy-btn" onclick="copyCode('script-code-lgmain-text', this)"><i class="fa-regular fa-copy"></i> 코드 복사</button>
+                <span id="script-code-lgmain-text"></span>
+            </div>
+        </div>
+
         <div>
             <p style="font-size: 0.88rem; font-weight: 600; color: var(--text-muted); margin-bottom: 0.4rem;">
                 <i class="fa-solid fa-code"></i> 기본 자동 도메인 감지 코드:
@@ -760,6 +770,7 @@
     document.getElementById('script-code-site-text').textContent = `<script src="${trackerUrl}?site=number"><\/script>`;
     document.getElementById('script-code-smartnet-text').textContent = `<script src="${trackerUrl}?site=smart-net"><\/script>`;
     document.getElementById('script-code-m2m-text').textContent = `<script src="${trackerUrl}?site=m2m"><\/script>`;
+    document.getElementById('script-code-lgmain-text').textContent = `<script src="${trackerUrl}?site=LG-main"><\/script>`;
     document.getElementById('ping-url-text').textContent = pingUrl;
 
     function copyCode(elementId, btnElement) {
@@ -902,6 +913,7 @@
 
         const SITE_INFO = {
             '기업통신114 (114check.com)': { desc: '114check.com 전용 구역' },
+            'LG-main': { desc: 'lgsme.bizsmart.kr (메인 및 모든 하위 랜딩페이지 통합)' },
             'number': { desc: 'number.bizsmart.kr 전용 구역' },
             'smart-net': { desc: 'lan.bizsmart.kr 전용 구역' },
             'm2m': { desc: 'm2m.bizsmart.kr 전용 구역' }
@@ -1143,6 +1155,8 @@
                         sId = 'smart-net';
                     } else if (sId === 'm2m.bizsmart.kr') {
                         sId = 'm2m';
+                    } else if (sId === 'lgsme.bizsmart.kr' || sId === 'lgsme' || sId === 'lg-main' || sId === 'LG-main') {
+                        sId = 'LG-main';
                     }
                     if (!groupedLogs[sId]) {
                         groupedLogs[sId] = [];
