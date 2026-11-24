@@ -3,21 +3,24 @@ import os
 from datetime import datetime, timedelta
 
 # Import psycopg2 for PostgreSQL support
+POSTGRES_IMPORT_ERROR = None
 try:
     import psycopg2
     import psycopg2.extras
     HAS_POSTGRES = True
-except ImportError:
+except Exception as e:
     HAS_POSTGRES = False
+    POSTGRES_IMPORT_ERROR = str(e)
 
 DB_PATH = os.path.join(os.path.dirname(__file__), 'tracker.db')
 
 def get_database_url():
-    """Finds PostgreSQL connection string from common environment variables."""
+    """Finds PostgreSQL connection string from common environment variables and strips quotes."""
     for env_key in ['DATABASE_URL', 'SUPABASE_DB_URL', 'POSTGRES_URL', 'SUPABASE_DATABASE_URL', 'DB_URL']:
         val = os.environ.get(env_key)
         if val and val.strip():
-            return val.strip()
+            cleaned = val.strip().strip("'\"")
+            return cleaned
     return None
 
 def is_postgres():
@@ -312,17 +315,51 @@ def keep_alive_db():
     """
     Runs a lightweight read-only query against the database to prevent
     free-tier Supabase projects from pausing due to 7-day inactivity.
-    Does not modify any tables or affect visitor stats.
+    If PostgreSQL is enabled but visitor_logs does not exist yet, initializes it automatically.
     """
-    try:
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute('SELECT COUNT(*) FROM visitor_logs')
-        row = cursor.fetchone()
-        count = list(row.values())[0] if isinstance(row, dict) else (row[0] if row else 0)
-        cursor.close()
-        conn.close()
-        db_type = "PostgreSQL(Supabase)" if is_postgres() else "SQLite(로컬임시)"
-        return f"DB: {db_type} 연결 정상 (누적 {count}건)"
-    except Exception as e:
-        return f"DB 연결 오류: {str(e)}"
+    if is_postgres():
+        try:
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            try:
+                cursor.execute('SELECT COUNT(*) FROM visitor_logs')
+            except Exception:
+                # Table might not exist yet in a fresh Supabase project
+                conn.rollback()
+                cursor.close()
+                conn.close()
+                init_db()
+                conn = get_db_connection()
+                cursor = conn.cursor()
+                cursor.execute('SELECT COUNT(*) FROM visitor_logs')
+                
+            row = cursor.fetchone()
+            count = list(row.values())[0] if isinstance(row, dict) else (row[0] if row else 0)
+            cursor.close()
+            conn.close()
+            return f"DB: PostgreSQL(Supabase) 연결 정상 (누적 {count}건)"
+        except Exception as e:
+            return f"DB: PostgreSQL(Supabase) 연결 실패 - 오류: {str(e)}"
+    else:
+        # SQLite fallback - provide exact diagnostic reason
+        reasons = []
+        if not HAS_POSTGRES:
+            reasons.append(f"psycopg2 미설치({POSTGRES_IMPORT_ERROR or 'ImportError'})")
+        db_url = get_database_url()
+        if not db_url:
+            reasons.append("DATABASE_URL 환경변수 없음")
+        elif not (db_url.startswith('postgres://') or db_url.startswith('postgresql://')):
+            reasons.append(f"URL 스키마 오류({db_url[:12]}...)")
+            
+        reason_str = ", ".join(reasons) if reasons else "PostgreSQL 조건 미충족"
+        try:
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            cursor.execute('SELECT COUNT(*) FROM visitor_logs')
+            row = cursor.fetchone()
+            count = list(row.values())[0] if isinstance(row, dict) else (row[0] if row else 0)
+            cursor.close()
+            conn.close()
+            return f"DB: SQLite(로컬임시) 연결됨 ({reason_str}) | 누적 {count}건"
+        except Exception as e:
+            return f"DB: SQLite(로컬임시) 연결 실패 - 오류: {str(e)}"
