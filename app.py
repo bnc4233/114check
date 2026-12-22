@@ -2,7 +2,7 @@ import os
 import urllib.parse
 from flask import Flask, request, jsonify, render_template, Response
 from flask_cors import CORS
-from database import init_db, log_visitor, get_recent_logs, get_stats_summary, reclassify_past_logs, keep_alive_db
+from database import init_db, log_visitor, get_recent_logs, get_stats_summary, reclassify_past_logs, keep_alive_db, is_bot_traffic
 
 app = Flask(__name__)
 # Enable CORS for tracking requests coming from other domains (e.g. your main website)
@@ -288,6 +288,10 @@ def track():
 
     # 2. Get real visitor IP
     ip_address = get_client_ip()
+
+    # 2-1. Block bots, crawlers, and non-page resource requests before DB insertion
+    if is_bot_traffic(user_agent, url, ip_address):
+        return jsonify({"status": "ignored", "reason": "bot_filtered", "recorded": False}), 200
     
     # 3. Parse Naver Ads indicators
     is_naver_ad, keyword, media, ad_group, ad_id = parse_naver_ads(url, referrer)
