@@ -93,18 +93,24 @@ def is_bot_traffic(user_agent, full_url='', ip_address=''):
 
 
 def get_non_bot_filter_sql(alias=''):
-    """Builds a portable SQL WHERE condition (SQLite & PostgreSQL) excluding historical bot/crawler rows."""
+    """
+    Builds a portable SQL WHERE condition (SQLite & PostgreSQL) excluding historical bot/crawler rows.
+    Uses STRPOS (Postgres) / INSTR (SQLite) and SUBSTR instead of LIKE '%' so psycopg2 parameterized
+    queries never misinterpret '%' as a placeholder.
+    """
     p = f"{alias}." if alias else ""
     ua_expr = f"LOWER(COALESCE({p}user_agent, ''))"
     url_expr = f"LOWER(COALESCE({p}full_url, ''))"
     ip_expr = f"COALESCE({p}ip_address, '')"
+    find_fn = "STRPOS" if is_postgres() else "INSTR"
 
     bot_conditions = [f"TRIM(COALESCE({p}user_agent, '')) = ''"]
-    bot_conditions.extend(f"{ua_expr} LIKE '%{kw}%'" for kw in BOT_UA_KEYWORDS)
-    bot_conditions.append(f"({ip_expr} LIKE '222.239.104.%' AND {ua_expr} LIKE '%chrome/111.0.0.0%')")
-    bot_conditions.append(f"{url_expr} LIKE '%/favicon.ico'")
-    bot_conditions.append(f"{url_expr} LIKE '%/favicon.ico?%'")
-    bot_conditions.append(f"{url_expr} LIKE '%/robots.txt'")
+    bot_conditions.extend(f"{find_fn}({ua_expr}, '{kw}') > 0" for kw in BOT_UA_KEYWORDS)
+    bot_conditions.append(
+        f"(SUBSTR({ip_expr}, 1, 12) = '222.239.104.' AND {find_fn}({ua_expr}, 'chrome/111.0.0.0') > 0)"
+    )
+    bot_conditions.append(f"{find_fn}({url_expr}, '/favicon.ico') > 0")
+    bot_conditions.append(f"{find_fn}({url_expr}, '/robots.txt') > 0")
 
     return f"NOT ({' OR '.join(bot_conditions)})"
 
