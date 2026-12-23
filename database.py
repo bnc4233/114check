@@ -181,6 +181,13 @@ def init_db():
                 duration_sec INTEGER DEFAULT 0
             )
         ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS app_settings (
+                setting_key VARCHAR(100) PRIMARY KEY,
+                setting_value TEXT,
+                updated_at VARCHAR(30)
+            )
+        ''')
         try:
             cursor.execute("ALTER TABLE visitor_logs ADD COLUMN IF NOT EXISTS site_id VARCHAR(100) DEFAULT 'default'")
             cursor.execute("ALTER TABLE visitor_logs ADD COLUMN IF NOT EXISTS visit_id VARCHAR(64)")
@@ -208,6 +215,13 @@ def init_db():
                 site_id TEXT DEFAULT 'default',
                 visit_id TEXT,
                 duration_sec INTEGER DEFAULT 0
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS app_settings (
+                setting_key TEXT PRIMARY KEY,
+                setting_value TEXT,
+                updated_at TEXT
             )
         ''')
         try:
@@ -301,6 +315,93 @@ def update_visit_duration(visit_id, duration_sec):
     cursor.close()
     conn.close()
     return updated
+
+
+def get_naver_ad_credentials():
+    """
+    Loads Naver Search Ads API credentials from app_settings first,
+    falling back to Render environment variables (NAVER_AD_*).
+    """
+    keys = ("naver_customer_id", "naver_api_key", "naver_secret_key")
+    stored = {}
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        placeholder = "%s" if is_postgres() else "?"
+        cursor.execute(
+            f"SELECT setting_key, setting_value FROM app_settings WHERE setting_key IN ({', '.join([placeholder]*3)})",
+            keys,
+        )
+        for row in cursor.fetchall():
+            k = row["setting_key"] if isinstance(row, dict) or hasattr(row, "keys") else row[0]
+            v = row["setting_value"] if isinstance(row, dict) or hasattr(row, "keys") else row[1]
+            if v:
+                stored[k] = v.strip()
+        cursor.close()
+        conn.close()
+    except Exception:
+        pass
+
+    customer_id = stored.get("naver_customer_id") or (os.environ.get("NAVER_AD_CUSTOMER_ID") or "").strip()
+    api_key = stored.get("naver_api_key") or (os.environ.get("NAVER_AD_API_KEY") or "").strip()
+    secret_key = stored.get("naver_secret_key") or (os.environ.get("NAVER_AD_SECRET_KEY") or "").strip()
+
+    source = "db" if stored.get("naver_customer_id") and stored.get("naver_api_key") and stored.get("naver_secret_key") else (
+        "env" if (customer_id and api_key and secret_key) else "none"
+    )
+    return {
+        "customer_id": customer_id,
+        "api_key": api_key,
+        "secret_key": secret_key,
+        "configured": bool(customer_id and api_key and secret_key),
+        "source": source,
+    }
+
+
+def save_naver_ad_credentials(customer_id, api_key, secret_key=None):
+    """Persists Naver Search Ads API credentials into app_settings (keeps existing secret_key if omitted)."""
+    existing = get_naver_ad_credentials()
+    final_customer = (customer_id or "").strip()
+    final_api_key = (api_key or "").strip()
+    final_secret = (secret_key or "").strip() or existing.get("secret_key", "")
+
+    if not final_customer or not final_api_key or not final_secret:
+        raise ValueError("Customer ID, API Key, Secret Key를 모두 입력해 주세요.")
+
+    kst_now = (datetime.utcnow() + timedelta(hours=9)).strftime("%Y-%m-%d %H:%M:%S")
+    pairs = [
+        ("naver_customer_id", final_customer),
+        ("naver_api_key", final_api_key),
+        ("naver_secret_key", final_secret),
+    ]
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    for key, val in pairs:
+        if is_postgres():
+            cursor.execute(
+                """
+                INSERT INTO app_settings (setting_key, setting_value, updated_at)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (setting_key)
+                DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = EXCLUDED.updated_at
+                """,
+                (key, val, kst_now),
+            )
+        else:
+            cursor.execute(
+                """
+                INSERT INTO app_settings (setting_key, setting_value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(setting_key)
+                DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at
+                """,
+                (key, val, kst_now),
+            )
+    conn.commit()
+    cursor.close()
+    conn.close()
+    return get_naver_ad_credentials()
 
 def get_recent_logs(limit=100):
     """Retrieves recent non-bot logs including cumulative non-bot IP visit count across both engines."""

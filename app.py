@@ -3,7 +3,12 @@ import json
 import urllib.parse
 from flask import Flask, request, jsonify, render_template, Response
 from flask_cors import CORS
-from database import init_db, log_visitor, update_visit_duration, get_recent_logs, get_stats_summary, reclassify_past_logs, keep_alive_db, is_bot_traffic
+from database import (
+    init_db, log_visitor, update_visit_duration, get_recent_logs,
+    get_stats_summary, reclassify_past_logs, keep_alive_db, is_bot_traffic,
+    get_naver_ad_credentials, save_naver_ad_credentials
+)
+from naver_ads import NaverAdApiError, list_excluded_ips, exclude_ip, unexclude_ip
 
 app = Flask(__name__)
 # Enable CORS for tracking requests coming from other domains (e.g. your main website)
@@ -478,6 +483,97 @@ def api_stats():
         "stats": stats,
         "logs": recent_logs
     })
+
+
+def _mask_secret(value):
+    if not value:
+        return ""
+    if len(value) <= 8:
+        return "*" * len(value)
+    return f"{value[:4]}****{value[-4:]}"
+
+
+@app.route('/api/naver/settings', methods=['GET', 'POST'])
+def api_naver_settings():
+    """Reads (masked) or saves and verifies Naver Search Ads API credentials."""
+    if request.method == 'GET':
+        creds = get_naver_ad_credentials()
+        return jsonify({
+            "configured": creds["configured"],
+            "source": creds["source"],
+            "customer_id": creds["customer_id"],
+            "api_key_masked": _mask_secret(creds["api_key"]),
+            "has_secret_key": bool(creds["secret_key"]),
+        })
+
+    data = request.get_json(silent=True) or {}
+    existing = get_naver_ad_credentials()
+    customer_id = (data.get("customer_id") or "").strip()
+    api_key = (data.get("api_key") or "").strip() or existing.get("api_key", "")
+    secret_key = (data.get("secret_key") or "").strip() or existing.get("secret_key", "")
+
+    if not customer_id or not api_key or not secret_key:
+        return jsonify({"success": False, "error": "Customer ID, API Key, Secret Key를 모두 입력해 주세요."}), 400
+
+    candidate = {"customer_id": customer_id, "api_key": api_key, "secret_key": secret_key}
+    try:
+        items = list_excluded_ips(candidate)
+    except NaverAdApiError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+    saved = save_naver_ad_credentials(customer_id, api_key, secret_key)
+    return jsonify({
+        "success": True,
+        "configured": saved["configured"],
+        "excluded_count": len(items),
+        "message": f"네이버 검색광고 API 연동 성공! (현재 노출제한 IP {len(items)}/600개)",
+    })
+
+
+@app.route('/api/naver/ip-exclusions', methods=['GET', 'POST'])
+def api_naver_ip_exclusions():
+    """Lists or registers Naver Search Ads excluded IPs."""
+    creds = get_naver_ad_credentials()
+
+    if request.method == 'GET':
+        if not creds["configured"]:
+            return jsonify({"configured": False, "items": [], "count": 0, "max_limit": 600})
+        try:
+            items = list_excluded_ips(creds)
+            return jsonify({"configured": True, "items": items, "count": len(items), "max_limit": 600})
+        except NaverAdApiError as e:
+            return jsonify({"configured": True, "items": [], "count": 0, "max_limit": 600, "error": str(e)}), 200
+
+    if not creds["configured"]:
+        return jsonify({"success": False, "needs_config": True, "error": "네이버 검색광고 API 키를 먼저 설정해 주세요."}), 400
+
+    data = request.get_json(silent=True) or {}
+    ip_addr = data.get("ip")
+    memo = data.get("memo", "")
+    try:
+        result = exclude_ip(creds, ip_addr, memo)
+        return jsonify({
+            "success": True,
+            "item": result["item"],
+            "already_excluded": result["already_excluded"],
+            "message": "이미 네이버에 등록된 IP입니다." if result["already_excluded"] else f"{ip_addr} 차단 등록 완료",
+        })
+    except NaverAdApiError as e:
+        return jsonify({"success": False, "error": str(e)}), e.status_code
+
+
+@app.route('/api/naver/ip-exclusions/<ip_filter_id>', methods=['DELETE'])
+def api_naver_ip_unexclude(ip_filter_id):
+    """Removes an IP exclusion from Naver Search Ads by ipFilterId."""
+    creds = get_naver_ad_credentials()
+    if not creds["configured"]:
+        return jsonify({"success": False, "needs_config": True, "error": "네이버 검색광고 API 키를 먼저 설정해 주세요."}), 400
+
+    try:
+        unexclude_ip(creds, ip_filter_id)
+        return jsonify({"success": True, "message": "네이버 광고 노출 제한이 해제되었습니다."})
+    except NaverAdApiError as e:
+        return jsonify({"success": False, "error": str(e)}), e.status_code
 
 
 if __name__ == '__main__':
