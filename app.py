@@ -1,8 +1,9 @@
 import os
+import json
 import urllib.parse
 from flask import Flask, request, jsonify, render_template, Response
 from flask_cors import CORS
-from database import init_db, log_visitor, get_recent_logs, get_stats_summary, reclassify_past_logs, keep_alive_db, is_bot_traffic
+from database import init_db, log_visitor, update_visit_duration, get_recent_logs, get_stats_summary, reclassify_past_logs, keep_alive_db, is_bot_traffic
 
 app = Flask(__name__)
 # Enable CORS for tracking requests coming from other domains (e.g. your main website)
@@ -298,6 +299,7 @@ def track():
     
     # 4. Detect device type
     device_type = detect_device(user_agent)
+    visit_id = (data.get('visit_id') or '').strip()[:64] or None
     
     # 5. Log to database
     log_visitor(
@@ -311,10 +313,36 @@ def track():
         naver_ad_group=ad_group,
         naver_ad=ad_id,
         device_type=device_type,
-        site_id=site_id
+        site_id=site_id,
+        visit_id=visit_id
     )
     
-    return jsonify({"status": "success", "recorded": True, "site_id": site_id}), 200
+    return jsonify({"status": "success", "recorded": True, "site_id": site_id, "visit_id": visit_id}), 200
+
+
+@app.route('/track/duration', methods=['POST'])
+def track_duration():
+    """
+    Updates active dwell time (in seconds) for a previously recorded visit_id.
+    Supports text/plain JSON payloads sent via navigator.sendBeacon without CORS preflight.
+    """
+    data = request.get_json(force=True, silent=True)
+    if not isinstance(data, dict):
+        try:
+            raw_text = request.get_data(as_text=True)
+            data = json.loads(raw_text) if raw_text else {}
+        except Exception:
+            data = {}
+
+    user_agent = data.get('userAgent') or request.headers.get('User-Agent', '')
+    ip_address = get_client_ip()
+    if is_bot_traffic(user_agent, data.get('url', ''), ip_address):
+        return jsonify({"status": "ignored", "updated": False}), 200
+
+    visit_id = data.get('visit_id')
+    duration_sec = data.get('duration_sec', 0)
+    updated = update_visit_duration(visit_id, duration_sec)
+    return jsonify({"status": "success", "updated": updated}), 200
 
 
 @app.route('/tracker.js', methods=['GET'])
@@ -332,7 +360,7 @@ def tracker_js():
     
     js_content = f"""
     (function() {{
-        // Real-time Traffic Tracker Script
+        // Real-time Traffic Tracker & Dwell Time Script
         try {{
             var currentScript = document.currentScript;
             var scriptSite = "{query_site}";
@@ -345,8 +373,11 @@ def tracker_js():
             if (!scriptSite && currentScript) {{
                 scriptSite = currentScript.getAttribute('data-site') || '';
             }}
+
+            var visitId = 'v_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
             
             var trackingData = {{
+                visit_id: visitId,
                 site_id: scriptSite,
                 url: window.location.href,
                 referrer: document.referrer,
@@ -354,11 +385,76 @@ def tracker_js():
                 screenResolution: window.screen.width + 'x' + window.screen.height
             }};
             
-            // Send tracking data to the backend server
+            // Send initial tracking data to the backend server
             var xhr = new XMLHttpRequest();
             xhr.open('POST', '{host_url}/track', true);
             xhr.setRequestHeader('Content-Type', 'application/json;charset=UTF-8');
             xhr.send(JSON.stringify(trackingData));
+
+            // Track active visible dwell time (seconds)
+            var activeMs = 0;
+            var lastVisibleAt = (document.visibilityState === 'hidden') ? null : Date.now();
+            var lastSentSec = 0;
+
+            function getActiveDurationSec() {{
+                var totalMs = activeMs + (lastVisibleAt !== null ? (Date.now() - lastVisibleAt) : 0);
+                return Math.max(0, Math.round(totalMs / 1000));
+            }}
+
+            function sendDwellTime(useBeacon) {{
+                var sec = getActiveDurationSec();
+                if (sec < 1 || sec <= lastSentSec) return;
+                lastSentSec = sec;
+
+                var payloadStr = JSON.stringify({{
+                    visit_id: visitId,
+                    duration_sec: sec,
+                    url: window.location.href
+                }});
+
+                if (useBeacon && navigator.sendBeacon) {{
+                    // Send as text/plain to avoid CORS preflight failures on page unload
+                    if (navigator.sendBeacon('{host_url}/track/duration', payloadStr)) {{
+                        return;
+                    }}
+                }}
+
+                try {{
+                    var dXhr = new XMLHttpRequest();
+                    dXhr.open('POST', '{host_url}/track/duration', true);
+                    dXhr.setRequestHeader('Content-Type', 'text/plain;charset=UTF-8');
+                    dXhr.send(payloadStr);
+                }} catch(e) {{}}
+            }}
+
+            document.addEventListener('visibilitychange', function() {{
+                if (document.visibilityState === 'hidden') {{
+                    if (lastVisibleAt !== null) {{
+                        activeMs += (Date.now() - lastVisibleAt);
+                        lastVisibleAt = null;
+                    }}
+                    sendDwellTime(true);
+                }} else {{
+                    if (lastVisibleAt === null) {{
+                        lastVisibleAt = Date.now();
+                    }}
+                }}
+            }});
+
+            window.addEventListener('pagehide', function() {{
+                if (lastVisibleAt !== null) {{
+                    activeMs += (Date.now() - lastVisibleAt);
+                    lastVisibleAt = null;
+                }}
+                sendDwellTime(true);
+            }});
+
+            // Periodic heartbeat every 15s while tab stays open & visible
+            setInterval(function() {{
+                if (document.visibilityState !== 'hidden') {{
+                    sendDwellTime(false);
+                }}
+            }}, 15000);
         }} catch(e) {{
             console.error('Tracker error:', e);
         }}

@@ -176,11 +176,16 @@ def init_db():
                 naver_ad_group VARCHAR(255),
                 naver_ad VARCHAR(255),
                 device_type VARCHAR(50),
-                site_id VARCHAR(100) DEFAULT 'default'
+                site_id VARCHAR(100) DEFAULT 'default',
+                visit_id VARCHAR(64),
+                duration_sec INTEGER DEFAULT 0
             )
         ''')
         try:
             cursor.execute("ALTER TABLE visitor_logs ADD COLUMN IF NOT EXISTS site_id VARCHAR(100) DEFAULT 'default'")
+            cursor.execute("ALTER TABLE visitor_logs ADD COLUMN IF NOT EXISTS visit_id VARCHAR(64)")
+            cursor.execute("ALTER TABLE visitor_logs ADD COLUMN IF NOT EXISTS duration_sec INTEGER DEFAULT 0")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_visitor_logs_visit_id ON visitor_logs(visit_id)")
             cursor.execute("UPDATE visitor_logs SET site_id = 'number' WHERE site_id = 'uplus1'")
             cursor.execute("DELETE FROM visitor_logs WHERE site_id IN ('mobile-phone', 'mobilephone.bizsmart.kr')")
         except Exception:
@@ -200,7 +205,9 @@ def init_db():
                 naver_ad_group TEXT,
                 naver_ad TEXT,
                 device_type TEXT,
-                site_id TEXT DEFAULT 'default'
+                site_id TEXT DEFAULT 'default',
+                visit_id TEXT,
+                duration_sec INTEGER DEFAULT 0
             )
         ''')
         try:
@@ -208,6 +215,11 @@ def init_db():
             columns = [column[1] for column in cursor.fetchall()]
             if 'site_id' not in columns:
                 cursor.execute("ALTER TABLE visitor_logs ADD COLUMN site_id TEXT DEFAULT 'default'")
+            if 'visit_id' not in columns:
+                cursor.execute("ALTER TABLE visitor_logs ADD COLUMN visit_id TEXT")
+            if 'duration_sec' not in columns:
+                cursor.execute("ALTER TABLE visitor_logs ADD COLUMN duration_sec INTEGER DEFAULT 0")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_visitor_logs_visit_id ON visitor_logs(visit_id)")
             cursor.execute("UPDATE visitor_logs SET site_id = 'number' WHERE site_id = 'uplus1'")
             cursor.execute("DELETE FROM visitor_logs WHERE site_id IN ('mobile-phone', 'mobilephone.bizsmart.kr')")
         except Exception:
@@ -217,10 +229,11 @@ def init_db():
     cursor.close()
     conn.close()
 
-def log_visitor(ip_address, referrer, user_agent, full_url, is_naver_ad, naver_keyword=None, naver_media=None, naver_ad_group=None, naver_ad=None, device_type='Unknown', site_id='default'):
+def log_visitor(ip_address, referrer, user_agent, full_url, is_naver_ad, naver_keyword=None, naver_media=None, naver_ad_group=None, naver_ad=None, device_type='Unknown', site_id='default', visit_id=None, duration_sec=0):
     """Logs a new visitor entry. Works dynamically on both SQLite and PostgreSQL."""
     kst_now = datetime.utcnow() + timedelta(hours=9)
     timestamp_str = kst_now.strftime('%Y-%m-%d %H:%M:%S')
+    safe_duration = max(0, min(int(duration_sec or 0), 86400))
 
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -230,19 +243,64 @@ def log_visitor(ip_address, referrer, user_agent, full_url, is_naver_ad, naver_k
     query = f'''
         INSERT INTO visitor_logs (
             timestamp, ip_address, referrer, user_agent, full_url, 
-            is_naver_ad, naver_keyword, naver_media, naver_ad_group, naver_ad, device_type, site_id
-        ) VALUES ({", ".join([placeholder]*12)})
+            is_naver_ad, naver_keyword, naver_media, naver_ad_group, naver_ad, device_type, site_id,
+            visit_id, duration_sec
+        ) VALUES ({", ".join([placeholder]*14)})
     '''
     
     params = (
         timestamp_str, ip_address, referrer, user_agent, full_url,
-        is_naver_ad, naver_keyword, naver_media, naver_ad_group, naver_ad, device_type, site_id
+        is_naver_ad, naver_keyword, naver_media, naver_ad_group, naver_ad, device_type, site_id,
+        visit_id, safe_duration
     )
     
     cursor.execute(query, params)
     conn.commit()
     cursor.close()
     conn.close()
+
+
+def update_visit_duration(visit_id, duration_sec):
+    """Updates dwell time (in seconds) for a visit_id, preserving the maximum recorded value."""
+    if not visit_id or not isinstance(visit_id, str):
+        return False
+    clean_id = visit_id.strip()[:64]
+    if not clean_id:
+        return False
+
+    try:
+        safe_duration = max(0, min(int(round(float(duration_sec))), 86400))
+    except (TypeError, ValueError):
+        return False
+
+    if safe_duration <= 0:
+        return False
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    if is_postgres():
+        cursor.execute(
+            '''
+            UPDATE visitor_logs
+            SET duration_sec = GREATEST(COALESCE(duration_sec, 0), %s)
+            WHERE visit_id = %s
+            ''',
+            (safe_duration, clean_id)
+        )
+    else:
+        cursor.execute(
+            '''
+            UPDATE visitor_logs
+            SET duration_sec = MAX(COALESCE(duration_sec, 0), ?)
+            WHERE visit_id = ?
+            ''',
+            (safe_duration, clean_id)
+        )
+    updated = cursor.rowcount > 0
+    conn.commit()
+    cursor.close()
+    conn.close()
+    return updated
 
 def get_recent_logs(limit=100):
     """Retrieves recent non-bot logs including cumulative non-bot IP visit count across both engines."""
